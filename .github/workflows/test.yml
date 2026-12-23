@@ -1,0 +1,22 @@
+name: Shell checks
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y rsync shellcheck
+      - if: runner.os == 'macOS'
+        run: |
+          brew install rsync shellcheck
+          echo "$(brew --prefix rsync)/bin" >> "$GITHUB_PATH"
+      - run: shellcheck rsync.sh tests/test.sh
+      - run: sh tests/test.sh
