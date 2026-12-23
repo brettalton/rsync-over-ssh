@@ -1,10 +1,14 @@
 name: Shell checks
-on: [push, pull_request]
+on:
+  pull_request:
+  push:
+    branches: [master]
 permissions:
   contents: read
 jobs:
   test:
     strategy:
+      fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
