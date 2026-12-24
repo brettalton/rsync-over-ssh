@@ -19,9 +19,30 @@ jobs:
           persist-credentials: false
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y rsync shellcheck
-      - if: runner.os == 'macOS'
+      - name: Prepare rsync and ShellCheck on Intel macOS
+        if: runner.os == 'macOS'
+        working-directory: ${{ runner.temp }}
         run: |
-          brew install rsync shellcheck
-          echo "$(brew --prefix rsync)/bin" >> "$GITHUB_PATH"
+          # Homebrew no longer builds Intel bottles. Verify both upstream releases before extraction.
+          #
+          curl -fsSL --retry 3 https://github.com/RsyncProject/rsync/releases/download/v3.5.2/rsync-3.5.2.tar.gz -o rsync.tar.gz
+          echo 'a10d591825251e070f74c98df3daad195def4ed81b4a2de16169026aea33f6c8  rsync.tar.gz' | shasum -a 256 -c -
+          curl -fsSL --retry 3 https://github.com/koalaman/shellcheck/releases/download/v0.12.0/shellcheck-v0.12.0.darwin.x86_64.tar.gz -o shellcheck.tar.gz
+          echo '5d7d970bb3b1f4bbc085bb832931732628969873df9e13678cd0204ab540fc65  shellcheck.tar.gz' | shasum -a 256 -c -
+
+          tar -xzf shellcheck.tar.gz
+          tar -xzf rsync.tar.gz
+
+          # Build just the rsync executable in the runner's temporary directory.
+          #
+          cd rsync-3.5.2
+          ./configure --disable-md2man --disable-xxhash --disable-zstd --disable-lz4 \
+            --disable-openssl --disable-idn --with-included-popt --with-included-zlib
+          make -j "$(sysctl -n hw.logicalcpu)" rsync
+
+          mkdir "$RUNNER_TEMP/test-bin"
+          install -m 755 rsync ../shellcheck-v0.12.0/shellcheck "$RUNNER_TEMP/test-bin"
+          echo "$RUNNER_TEMP/test-bin" >> "$GITHUB_PATH"
+      - run: rsync --version && shellcheck --version
       - run: shellcheck rsync.sh tests/test.sh
       - run: sh tests/test.sh
