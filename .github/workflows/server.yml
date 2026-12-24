@@ -1,0 +1,61 @@
+name: Ubuntu Server verification
+on:
+  push:
+    branches: [verify-ubuntu-server]
+permissions:
+  contents: read
+jobs:
+  verify:
+    name: Ubuntu Server ${{ matrix.version }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - version: 26.04.1 LTS
+            image: resolute/release-20261212/ubuntu-26.04-server-cloudimg-amd64.img
+            sha256: 3deac6366b7ab3a2f0c60e96292362ec707ea245c8a5d3cbdff02f5afaa6f1c0
+          - version: '26.10'
+            image: stonking/release-20261203/ubuntu-26.10-server-cloudimg-amd64.img
+            sha256: 6a412b880c4ba62ce0a4834eebaf62dcc922471f186198871694284799e18680
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: brettalton/phpinfo-compare
+          ref: dd90d45d007c03061682109860b7f3e51a0c58ea
+          path: php-source
+          persist-credentials: false
+      - name: Fetch and verify the Ubuntu Server image
+        run: |
+          sudo apt-get -qq update
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils genisoimage acl
+          curl -fsSL --retry 3 'https://cloud-images.ubuntu.com/releases/${{ matrix.image }}' -o guest.img
+          echo '${{ matrix.sha256 }}  guest.img' | sha256sum -c -
+          qemu-img resize guest.img 8G
+      - name: Package the public checkouts for an isolated cloud-init guest
+        run: |
+          mkdir seed
+          cp guest.sh seed/user-data
+          cp check-examples.sh seed/checks.sh
+          printf 'Ubuntu %s\n' '${{ matrix.version }}' > seed/expected
+          printf 'instance-id: readme-verification-20261224\nlocal-hostname: check-server\n' > seed/meta-data
+
+          git -C php-source archive --prefix=phpinfo-compare/ HEAD > seed/php.tar
+          git archive --prefix=rsync-over-ssh/ HEAD rsync.sh tests README.md > seed/rsync.tar
+          genisoimage -quiet -o seed.iso -V cidata -J -R seed
+      - name: Boot the server, run both suites and compare all README transcripts
+        run: |
+          sudo setfacl -m "u:$(id -un):rw" /dev/kvm
+          status=0
+          timeout 13m qemu-system-x86_64 -accel kvm -cpu host -smp 2 -m 3072 \
+            -drive file=guest.img,if=virtio,format=qcow2 -cdrom seed.iso \
+            -nic user,model=virtio-net-pci -display none -monitor none -no-reboot \
+            -serial file:guest.log || status=$?
+
+          sed -n '/GUEST CHECKS BEGIN/,/GUEST CHECKS PASSED/p' guest.log | head -c 12000
+          test "$status" = 0
+          grep -q 'GUEST CHECKS PASSED' guest.log
