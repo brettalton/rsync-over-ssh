@@ -54,8 +54,8 @@ jobs:
           timeout 13m qemu-system-x86_64 -accel kvm -cpu host -smp 2 -m 3072 \
             -drive file=guest.img,if=virtio,format=qcow2 -cdrom seed.iso \
             -nic user,model=virtio-net-pci -display none -monitor none -no-reboot \
-            -serial file:guest.log || status=$?
+            -serial file:guest.log -serial file:checks.log || status=$?
 
-          sed -n '/GUEST CHECKS BEGIN/,/GUEST CHECKS PASSED/p' guest.log | head -c 12000
+          cat checks.log
           test "$status" = 0
-          grep -q 'GUEST CHECKS PASSED' guest.log
+          grep -q 'GUEST CHECKS PASSED' checks.log
