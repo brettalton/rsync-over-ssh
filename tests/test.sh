@@ -28,6 +28,7 @@ expect_rejection()
     fi
 
     [ ! -e "$HOME/args" ] || fail "Unexpected SSH connection for '$*'."
+    [ ! -s out ] || fail 'A diagnostic leaked into the transfer log.'
 }
 
 # Record the SSH arguments, then run the requested rsync server on this machine.
@@ -103,6 +104,18 @@ test_invalid_arguments()
     expect_rejection --dry-run --apply push . test-host /ok
     expect_rejection --remote-rsync '/bin/rsync;false' push . test-host /ok
     expect_rejection --exclude-from missing push . test-host /ok
+    expect_rejection --files-from
+    expect_rejection --files-from missing pull . test-host /ok
+    expect_rejection --files-from - --files-from - push . test-host /ok
+    expect_rejection --from0 push . test-host /ok
+    expect_rejection --files-from - -0 --exclude-from 'my excludes' push . test-host /ok
+    expect_rejection --apply --delete --files-from - pull . test-host /ok
+    expect_rejection --files-from 'my excludes' --delete push . test-host /ok
+
+    for seconds in '' 0 0001 86401 9999999999999 -1 '2 hours'
+    do
+        expect_rejection --timeout "$seconds" push . test-host /ok
+    done
 
     for port in '' 0 0001 65536 '2 2' -1 '22 -v'
     do
@@ -144,10 +157,69 @@ test_default_preview()
     grep -q 'file with spaces' out || fail 'Expected to see the proposed transfer.'
     [ ! -e "$dst/file with spaces" ] || fail 'Preview copied a file.'
 
-    for option in 2222 demo BatchMode=yes StrictHostKeyChecking=yes ForwardAgent=no ClearAllForwardings=yes
+    for option in 2222 demo BatchMode=yes StrictHostKeyChecking=yes ForwardAgent=no ClearAllForwardings=yes \
+        RequestTTY=no ServerAliveInterval=15 ServerAliveCountMax=3
     do
         grep -qx "$option" "$HOME/args" || fail "Missing SSH argument '$option'."
     done
+}
+
+test_file_lists()
+{
+    # Run as an executable in a pipeline. The preview must leave the receiver empty.
+    #
+    selected="$work/selection"
+    mkdir "$selected" "$src/nested"
+    printf 'unlisted\n' > "$src/nested/other"
+    printf '%s\n' 'file with spaces' | "$script" --files-from - push "$src" test-host "$selected" > out 2> err
+    grep -q 'file with spaces' out || fail 'Preview missed the selected file.'
+    grep -q 'Preview only' err || fail 'Missing preview diagnostic.'
+    [ ! -e "$selected/file with spaces" ] || fail 'List preview wrote changes.'
+
+    # NUL-delimited find output preserves embedded newlines without shell word splitting.
+    #
+    unusual=$( printf 'nested/line\nbreak.txt' )
+    printf 'a single filename\n' > "$src/$unusual"
+    ( cd "$src" && find . -type f -name '*.txt' -print0 ) |
+        run_cli --timeout 30 --apply --from0 --files-from - push "$src" test-host "$selected" > out 2> err
+    [ ! -s err ] || fail 'Unexpected diagnostics on a successful push.'
+    cmp "$src/$unusual" "$selected/$unusual"
+    [ ! -e "$selected/nested/other" ] || fail 'Push copied an unlisted sibling.'
+    [ ! -e "$selected/file with spaces" ] || fail 'Push ignored the selection.'
+
+    # A colon in the list filename must stay local. A bare directory must not recurse.
+    #
+    printf '%s\n' nested 'file with spaces' ignore.tmp > 'host:my list'
+    run_cli --apply --files-from 'host:my list' --exclude-from 'my excludes' push "$src" test-host "$selected" > out
+    cmp "$src/file with spaces" "$selected/file with spaces"
+    [ ! -e "$selected/ignore.tmp" ] || fail 'List bypassed exclusions.'
+    [ ! -e "$selected/nested/other" ] || fail 'Listing a directory enabled recursion.'
+
+    # An empty list should never turn into a full pull.
+    #
+    mkdir subset
+    run_cli --apply --files-from - pull subset test-host "$selected" < /dev/null > out
+    [ ! -s out ] && [ ! -e subset/nested ] || fail 'An empty list transferred data.'
+    : | run_cli --apply --files-from - pull subset test-host "$selected" > out
+    [ ! -s out ] && [ ! -e subset/nested ] || fail 'An empty pipe transferred data.'
+    printf '%s\0' "$unusual" | run_cli --apply --files-from - -0 pull subset test-host "$selected" > out
+    cmp "$selected/$unusual" "subset/$unusual"
+    [ ! -e 'subset/file with spaces' ] || fail 'Pull copied an unlisted sibling.'
+}
+
+test_script_input()
+{
+    # A scheduler can feed several jobs to a loop on stdin without losing the next job.
+    #
+    printf '%s\n' first second |
+
+    while IFS= read -r job
+    do
+        run_cli --timeout 60 push "$src" test-host "$dst" > out 2> err
+        printf '%s\n' "$job"
+    done > jobs.log
+
+    [ "$( wc -l < jobs.log )" -eq 2 ] || fail 'A transfer consumed input intended for the caller.'
 }
 
 test_push()
@@ -230,6 +302,10 @@ EOF
     code=0
     PATH="$work/failure:$PATH" run_cli --apply push "$src" test-host "$dst" || code=$?
     [ "$code" -eq 23 ] || fail "Expected rsync exit 23, got $code."
+
+    code=0
+    PATH="$work/failure:$PATH" run_cli --apply --files-from - pull "$src" test-host "$dst" < /dev/null || code=$?
+    [ "$code" -eq 23 ] || fail 'Empty-list pull lost the transfer failure.'
 }
 
 prepare_workspace
@@ -237,6 +313,8 @@ prepare_workspace
 test_invalid_arguments
 test_path_guards
 test_default_preview
+test_file_lists
+test_script_input
 test_push
 test_pull
 test_literal_paths

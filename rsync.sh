@@ -17,11 +17,15 @@ Usage: ./rsync.sh [options] push|pull LOCAL_DIR [USER@]HOST /REMOTE_DIR
   --apply              Make the changes, including replacing changed files
   --delete             Also remove destination-only files (preview first)
   --port N             Override the SSH port configured for this host
+  --timeout SECONDS    Stop rsync after this much I/O inactivity (1-86400)
   --exclude-from FILE  Read rsync exclude patterns from a local file
+  --files-from FILE    Select source-relative paths from a local file or - for stdin
+  -0, --from0          Read NUL-delimited paths instead of lines
   --remote-rsync PATH  Absolute path to the remote rsync executable
   -h, --help           Show this help
 
 Use an existing local directory and an SSH host with a verified host key.
+File lists cannot be combined with --delete. Diagnostics go to stderr.
 EOF
 }
 
@@ -43,6 +47,48 @@ validate_port()
     esac
 
     [ "$1" -le 65535 ] || fail 'Port must be 1 to 65535.'
+}
+
+# Limit the number of digits before asking the shell to compare integers.
+#
+validate_timeout()
+{
+
+    case $1 in
+        ''|0*|*[!0-9]*|??????*)
+            fail 'Timeout must be 1 to 86400 seconds without leading zeros.'
+            ;;
+    esac
+
+    [ "$1" -le 86400 ] || fail 'Timeout must be 1 to 86400 seconds.'
+}
+
+# A colon in a relative filename can make rsync fetch the list from the remote host.
+#
+validate_file_list()
+{
+
+    if [ -n "$files" ]
+    then
+        [ "$delete" = no ] || fail 'Cannot combine a partial file list with --delete.'
+
+        case $files in
+            -|/*)
+                ;;
+            *)
+                files=./$files
+                ;;
+        esac
+    fi
+
+    # rsync applies --from0 to exclusion files too. Never silently change their format.
+    #
+
+    if [ "$from0" = yes ]
+    then
+        [ -n "$files" ] || fail '--from0 requires --files-from.'
+        [ -z "$exclude" ] || fail 'Use a newline file list with --exclude-from.'
+    fi
 }
 
 # The remote shell interprets --rsync-path even with protected file arguments.
@@ -70,7 +116,10 @@ parse_arguments()
     mode_given=no
     delete=no
     port=
+    timeout=
     exclude=
+    files=
+    from0=no
     remote_rsync=rsync
 
     while [ "$#" -gt 0 ]
@@ -94,10 +143,30 @@ parse_arguments()
                 validate_port "${1-}"
                 port=$1
                 ;;
+            --timeout)
+                shift
+                validate_timeout "${1-}"
+                timeout=$1
+                ;;
             --exclude-from)
                 shift
                 exclude=${1-}
-                [ -f "$exclude" ] && [ -r "$exclude" ] || fail 'Expected a readable exclude file.'
+                [ "$exclude" != - ] && [ -f "$exclude" ] && [ -r "$exclude" ] ||
+                    fail 'Expected a readable exclude file.'
+                ;;
+            --files-from)
+                [ -z "$files" ] || fail 'Specify only one file list.'
+                shift
+                files=${1-}
+
+                if [ "$files" != - ]
+                then
+                    [ -f "$files" ] && [ -r "$files" ] || fail 'Expected a readable file list or - for stdin.'
+                fi
+
+                ;;
+            --from0|-0)
+                from0=yes
                 ;;
             --remote-rsync)
                 shift
@@ -241,25 +310,74 @@ check_dependencies()
     command -v ssh > /dev/null 2>&1 || fail 'OpenSSH is required.'
     command -v rsync > /dev/null 2>&1 || fail 'Install rsync 3 or newer.'
 
-    rsync -s --version > /dev/null 2>&1 ||
+    rsync -s --version < /dev/null > /dev/null 2>&1 ||
         fail 'Use rsync 3 with protected arguments. On macOS put Homebrew rsync first in PATH.'
 }
 
-transfer()
+ssh_transport()
 {
     # Leave identity selection to SSH config. Never prompt or forward credentials.
     #
     transport='ssh -o BatchMode=yes -o StrictHostKeyChecking=yes'
     transport="$transport -o ForwardAgent=no -o ClearAllForwardings=yes -o ConnectTimeout=15"
+    transport="$transport -o RequestTTY=no -o ServerAliveInterval=15 -o ServerAliveCountMax=3"
 
     if [ -n "$port" ]
     then
         transport="$transport -p $port"
     fi
 
+    printf '%s\n' "$transport"
+}
+
+run_transfer()
+{
+    # Protect a calling loop's stdin. SSH still needs its own pipe for the rsync protocol.
+    #
+
+    if [ "$files" != - ]
+    then
+        exec < /dev/null
+
+    elif [ "$direction" = pull ] && [ /dev/stdin -ef /dev/null ]
+    then
+        # On macOS rsync can poll an empty pipe but fails to poll the null device.
+        #
+        : | rsync "$@"
+
+        return
+    fi
+
+    exec rsync "$@"
+}
+
+transfer()
+{
     # Build one argument at a time so spaces in a path stay inside that argument.
     #
-    set -- -rlpt -s --itemize-changes --rsh="$transport" --rsync-path="$remote_rsync"
+    transport=$( ssh_transport )
+    set -- -lpt -s --itemize-changes --rsh="$transport" --rsync-path="$remote_rsync"
+
+    # Recursion would silently include unlisted descendants of selected directories.
+    #
+
+    if [ -n "$files" ]
+    then
+        set -- "$@" --files-from="$files"
+
+        if [ "$from0" = yes ]
+        then
+            set -- "$@" --from0
+        fi
+
+    else
+        set -- "$@" --recursive
+    fi
+
+    if [ -n "$timeout" ]
+    then
+        set -- "$@" --timeout="$timeout"
+    fi
 
     if [ -n "$exclude" ]
     then
@@ -280,16 +398,16 @@ transfer()
         set -- "$@" --dry-run
     fi
 
-    # Trailing slashes select directory contents. exec preserves rsync's exit status.
+    # Trailing slashes select directory contents in both directions.
     #
     remote="$target:$remote_dir/"
 
     case $direction in
         push)
-            exec rsync "$@" -- "$local_dir/" "$remote"
+            run_transfer "$@" -- "$local_dir/" "$remote"
             ;;
         pull)
-            exec rsync "$@" -- "$remote" "$local_dir/"
+            run_transfer "$@" -- "$remote" "$local_dir/"
             ;;
     esac
 }
@@ -297,6 +415,7 @@ transfer()
 main()
 {
     parse_arguments "$@"
+    validate_file_list
 
     case $local_dir$remote_dir in
         *[[:cntrl:]]*)

@@ -16,8 +16,7 @@ Every run previews the transfer unless you add **`--apply`**.
   The wrapper requires a known host key, uses batch mode and disables
   agent and port forwarding.
 
-Clone the repository or download and extract the ZIP from GitHub's **Code**
-menu. For a single file use the **Raw** view. If the first line starts with
+Clone the repository or use the **Raw** view for `rsync.sh`. If the first line starts with
 `<!DOCTYPE html>`, you saved the GitHub page. The script starts with
 `#!/bin/sh`. Run `chmod +x rsync.sh` if needed.
 
@@ -63,7 +62,10 @@ replaced. A sync is a single current copy. Keep separate versioned backups.
 | `--apply` | Write changes and return rsync's exit status |
 | `--delete` | Include destination-only entries in the proposed removals |
 | `--port 2222` | Override the port in SSH config |
+| `--timeout 120` | Stop after 120 seconds of rsync I/O inactivity (1 to 86400) |
 | `--exclude-from FILE` | Read rsync exclusion patterns from a local file |
+| `--files-from FILE` | Read source-relative paths from a local file, or `-` for stdin |
+| `-0`, `--from0` | Read NUL-delimited paths, including names with newlines |
 | `--remote-rsync PATH` | Select an absolute remote rsync path such as `/opt/homebrew/bin/rsync` |
 | `--help` | Show the argument order and options |
 
@@ -74,6 +76,60 @@ The script refuses the filesystem root. It also refuses a local pull
 with deletion into your home directory or its ancestors. It cannot
 check remote symlinks or detect a missing source mount. Verify both
 endpoints, especially before mirroring an empty directory.
+
+### Select files with a pipe
+
+Pipe **names** relative to the source directory. The files themselves stay
+on disk. This previews two files and saves itemized changes separately from
+the preview warning and any diagnostics.
+
+```sh
+printf '%s\n' 'README.md' 'docs/release notes.txt' |
+    ./rsync.sh --files-from - push ./project backup /srv/project > changes.log 2> transfer.log
+```
+
+For arbitrary filenames, use NUL separators. Run `find` inside the source
+so the names are relative to its root. Keep logs and lists outside the tree.
+
+```sh
+( cd ./project && find . -type f -name '*.php' -print0 ) |
+    ./rsync.sh --from0 --files-from - push ./project backup /srv/project
+```
+
+To review and reuse the same list, save it locally. The example below
+previews a pull of two remote files into an existing local directory.
+
+```sh
+printf '%s\n' 'README.md' 'docs/release notes.txt' > selected.txt
+./rsync.sh --files-from selected.txt pull ./restore backup /srv/project
+```
+
+Add `--apply` only after checking the preview. An empty list selects
+nothing. List individual files for precise selection. A directory name
+creates its directory entry, and a name ending in `/` includes its immediate
+contents. List mode leaves recursion off and refuses `--delete`. The wrapper
+also refuses `--from0` with `--exclude-from` because rsync would change how
+the exclusion file is read. See [rsync file lists](https://download.samba.org/pub/rsync/rsync.1#opt--files-from).
+
+### Run unattended
+
+SSH uses batch mode, a 15-second connection timeout and server keepalives.
+Use `--timeout` to limit stalled rsync I/O. This is an inactivity limit,
+so a transfer that keeps moving can run longer. Without `--files-from -`,
+the script leaves the caller's stdin alone, including inside a `while read` loop.
+
+```sh
+umask 077
+./rsync.sh --timeout 120 push ./project backup /srv/project > changes.log 2> transfer.log
+```
+
+Both a successful preview and a successful copy exit with 0. An unchanged
+destination normally leaves `changes.log` empty. The log is for reading,
+since rsync escapes some characters in filenames. For scripts, check the
+exit status before consuming the log. A pipeline ending in `tee` or `grep`
+can hide earlier failures. Use redirection, or `pipefail` in shells that
+support it. When generating lists in a job, check the producer's status
+before applying a saved list.
 
 ### Mirroring and exclusions
 
@@ -86,7 +142,7 @@ the destination. Exclusions normally protect matching destination files
 from deletion. A preview contacts the host and reads metadata. The file
 list can change between preview and execution.
 
-The transfer uses `-rlpt` for recursion, symlinks, permissions and times.
+Full directory transfers use `-rlpt` for recursion, symlinks, permissions and times.
 It relies on rsync's normal size and modification time checks. Ownership,
 devices, hard-link relationships, ACLs and extended attributes (including
 Mac metadata) are outside this preset. Use trusted sources and destinations.
