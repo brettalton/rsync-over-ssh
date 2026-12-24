@@ -58,13 +58,6 @@ EOF
 
 prepare_workspace()
 {
-    # Resolve the script before changing into the test workspace.
-    #
-    project=$( CDPATH='' cd -P "$( dirname "$0" )/.." && pwd -P )
-    script="$project/rsync.sh"
-
-    work=$( mktemp -d "${TMPDIR:-/tmp}/rsync-test.XXXXXXXX" )
-    trap 'rm -rf "$work"' EXIT
     cd "$work"
     work=$( pwd -P )
 
@@ -142,10 +135,29 @@ test_path_guards()
     expect_rejection --delete pull home-link test-host /ok
     expect_rejection --delete pull . test-host /ok
 
-    for path in '' / // '/./' '/a/..' '/a//b' '/a/../b' relative '/wild*' '/a?' '/a[b]' '/a\b'
+    for remote_path in '' / // '/./' '/a/..' '/a//b' '/a/../b' relative '/wild*' '/a?' '/a[b]' '/a\b'
     do
-        expect_rejection pull . test-host "$path"
+        expect_rejection pull . test-host "$remote_path"
     done
+}
+
+test_installed_command()
+{
+    # Use the installed name from a different directory, just as a build script would.
+    #
+    cp "$script" bin/rsync-over-ssh
+    chmod +x bin/rsync-over-ssh
+    rsync-over-ssh --help > out
+    grep -q '^Usage: rsync-over-ssh ' out || fail 'Help lost the installed command name.'
+
+    code=0
+    rsync-over-ssh --unknown > out 2> err || code=$?
+    [ "$code" -eq 2 ] && [ ! -s out ] || fail 'Installed command mishandled a usage error.'
+    grep -q '^rsync-over-ssh: ' err || fail 'Diagnostic lost the installed command name.'
+
+    printf '%s\n' 'file with spaces' | rsync-over-ssh --files-from - push "$src" test-host "$dst" > out 2> err
+    grep -q 'file with spaces' out || fail 'Installed command missed the piped filename.'
+    [ ! -e "$dst/file with spaces" ] || fail 'Installed command wrote during preview.'
 }
 
 test_default_preview()
@@ -344,10 +356,18 @@ EOF
     [ "$code" -eq 23 ] || fail 'Empty-list pull lost the transfer failure.'
 }
 
+# In zsh, $0 and EXIT traps are local to the current function. Set up both at script scope.
+#
+project=$( CDPATH='' cd -P "$( dirname "$0" )/.." && pwd -P )
+script="$project/rsync.sh"
+work=$( mktemp -d "${TMPDIR:-/tmp}/rsync-test.XXXXXXXX" )
+trap 'rm -rf "$work"' EXIT
+
 prepare_workspace
 
 test_invalid_arguments
 test_path_guards
+test_installed_command
 test_default_preview
 test_file_lists
 test_asset_deployment

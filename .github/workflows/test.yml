@@ -18,7 +18,7 @@ jobs:
         with:
           persist-credentials: false
       - if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y rsync shellcheck
+        run: sudo apt-get update && sudo apt-get install -y rsync shellcheck bash dash zsh
       - name: Prepare rsync and ShellCheck on Intel macOS
         if: runner.os == 'macOS'
         working-directory: ${{ runner.temp }}
@@ -45,7 +45,12 @@ jobs:
           echo "$RUNNER_TEMP/test-bin" >> "$GITHUB_PATH"
       - run: rsync --version && shellcheck --version
       - run: shellcheck rsync.sh tests/test.sh
-      - run: sh tests/test.sh
+      - name: Exercise the command and test harness in each shell
+        run: |
+          for interpreter in /bin/sh /bin/dash /bin/bash /bin/zsh
+          do
+            TEST_SHELL="$interpreter" "$interpreter" tests/test.sh
+          done
 
   ubuntu:
     name: Ubuntu ${{ matrix.release }} (${{ matrix.arch }})

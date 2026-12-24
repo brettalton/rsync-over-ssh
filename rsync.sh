@@ -6,10 +6,12 @@
 
 set -eu
 
+program=${0##*/}
+
 usage()
 {
+    printf 'Usage: %s [options] push|pull LOCAL_DIR [USER@]HOST /REMOTE_DIR\n' "$program"
     cat <<'EOF'
-Usage: ./rsync.sh [options] push|pull LOCAL_DIR [USER@]HOST /REMOTE_DIR
 
   push                 Copy local directory contents to the remote directory
   pull                 Copy remote directory contents to the local directory
@@ -31,7 +33,7 @@ EOF
 
 fail()
 {
-    printf 'rsync.sh: %s\n' "$1" >&2
+    printf '%s: %s\n' "$program" "$1" >&2
     exit 2
 }
 

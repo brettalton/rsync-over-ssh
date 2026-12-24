@@ -20,6 +20,26 @@ Clone the repository or use the **Raw** view for `rsync.sh`. If the first line s
 `<!DOCTYPE html>`, you saved the GitHub page. The script starts with
 `#!/bin/sh`. Run `chmod +x rsync.sh` if needed.
 
+## Use it from another project
+
+Call `./rsync.sh` as a command from sh, Bash or zsh. The shebang selects
+`/bin/sh`. Avoid sourcing the file because it sets shell options and uses
+`exec` to hand the process to rsync.
+
+To use the same copy across projects, install the single file under your
+account. Run this from the checkout. Repeating it replaces the installed copy.
+
+```sh
+mkdir -p "$HOME/.local/bin"
+install -m 755 rsync.sh "$HOME/.local/bin/rsync-over-ssh"
+export PATH="$HOME/.local/bin:$PATH"
+rsync-over-ssh --help
+```
+
+The `PATH` change lasts for this shell session. A build script can call
+`"$HOME/.local/bin/rsync-over-ssh"` directly. Relative paths are resolved
+from the caller's working directory.
+
 ## First transfer
 
 Replace the example host and paths with your own. Make sure the remote
@@ -243,6 +263,10 @@ directories and a local SSH stand-in to connect two real rsync processes.
 They require no network or account. The tests include the asset selection,
 repeat deployment and recovery example. Optional linting uses
 `shellcheck rsync.sh tests/test.sh`.
+
+Run `TEST_SHELL=/bin/zsh /bin/zsh tests/test.sh` to exercise both the test
+harness and the transfer script in zsh. The installed command also runs
+through its own shebang.
 
 [GitHub Actions](https://github.com/brettalton/rsync-over-ssh/actions/workflows/test.yml) checks macOS and Linux,
 including the rsync packages shipped with Ubuntu 26.04 LTS and 26.10 on
