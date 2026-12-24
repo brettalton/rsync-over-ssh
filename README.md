@@ -50,6 +50,75 @@ optional. A file named `Projects/notes.txt` lands at
 `/srv/copies/projects/notes.txt`. Matching destination files may be
 replaced. A sync is a single current copy. Keep separate versioned backups.
 
+## Deploy two assets and recover one file
+
+Suppose a web build produces `dist/app.css`, `dist/app.js` and `dist/app.js.map`.
+Only the stylesheet and JavaScript belong on staging. These commands run from
+the repository root with `staging` configured as a trusted, non-interactive
+SSH alias. Substitute your own test host. Keep the same shell throughout.
+
+### Preview the selection
+
+Create an empty temporary directory on the test host. Only this first `ssh`
+command creates a directory. The preview itself copies nothing.
+
+```sh
+remote=$( ssh -o BatchMode=yes -o StrictHostKeyChecking=yes staging 'mktemp -d' )
+printf '%s\n' app.css app.js |
+    ./rsync.sh --files-from - push ./dist staging "$remote"
+```
+
+```text
+Preview only. Add --apply to write changes.
+<f+++++++++ app.css
+<f+++++++++ app.js
+```
+
+The first line goes to stderr. The two file records go to stdout. `<f`
+means a file is going to the remote side. The plus signs mark a new file.
+The source map was never selected.
+
+### Publish and save the log
+
+After reviewing the selection, repeat it with `--apply`. Keep a local log
+outside the build directory.
+
+```sh
+log=$( mktemp )
+printf '%s\n' app.css app.js |
+    ./rsync.sh --apply --files-from - push ./dist staging "$remote" > "$log"
+cat "$log"
+```
+
+```text
+<f+++++++++ app.css
+<f+++++++++ app.js
+```
+
+Repeat the same transfer with unchanged files and the command exits with
+status 0 and an empty log. Check the exit status before treating an empty
+log as success.
+
+### Restore just the stylesheet
+
+Pull into a fresh local directory so the working copy stays intact. `>f`
+means the file is arriving from the remote side. `cmp` checks every byte.
+
+```sh
+restore=$( mktemp -d )
+printf '%s\n' app.css |
+    ./rsync.sh --apply --files-from - pull "$restore" staging "$remote"
+cmp ./dist/app.css "$restore/app.css" && printf 'Restored copy matches.\n'
+```
+
+```text
+>f+++++++++ app.css
+Restored copy matches.
+```
+
+The remote test directory, local log and restored copy are temporary.
+Keep them only as long as needed. No step requests deletion.
+
 ## Options
 
 ```text
@@ -171,5 +240,10 @@ the script returns [rsync's exit status](https://download.samba.org/pub/rsync/rs
 
 Run `sh tests/test.sh` with rsync 3 on your path. The tests use temporary
 directories and a local SSH stand-in to connect two real rsync processes.
-They require no network or account. Optional linting uses
-`shellcheck rsync.sh tests/test.sh`. See [LICENSE](LICENSE) for GPL terms.
+They require no network or account. The tests include the asset selection,
+repeat deployment and recovery example. Optional linting uses
+`shellcheck rsync.sh tests/test.sh`.
+
+[GitHub Actions](https://github.com/brettalton/rsync-over-ssh/actions/workflows/test.yml) checks macOS and Linux,
+including the rsync packages shipped with Ubuntu 26.04 LTS and 26.10 on
+x86-64 and ARM64. See [LICENSE](LICENSE) for GPL terms.

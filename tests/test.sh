@@ -207,6 +207,42 @@ test_file_lists()
     [ ! -e 'subset/file with spaces' ] || fail 'Pull copied an unlisted sibling.'
 }
 
+test_asset_deployment()
+{
+    # Only the assets from the build manifest belong on staging. Keep the source map private.
+    #
+    staging="$work/staging"
+    mkdir dist "$staging" recovered
+    printf 'body { color: navy }\n' > dist/app.css
+    printf 'console.log( "ready" )\n' > dist/app.js
+    printf '{}\n' > dist/app.js.map
+    printf '%s\n' app.css app.js > manifest
+
+    run_cli --files-from - push ./dist test-host "$staging" < manifest > preview 2> err
+    grep -qx 'Preview only. Add --apply to write changes.' err
+    [ ! -e "$staging/app.css" ] && [ ! -e "$staging/app.js" ] || fail 'Preview wrote the build.'
+
+    run_cli --apply --files-from - push ./dist test-host "$staging" < manifest > published
+    cmp preview published
+    cmp published - <<'EXPECTED'
+<f+++++++++ app.css
+<f+++++++++ app.js
+EXPECTED
+    cat published
+    cmp dist/app.css "$staging/app.css"
+    cmp dist/app.js "$staging/app.js"
+    [ ! -e "$staging/app.js.map" ] || fail 'A source map was published.'
+
+    # A second deployment should be quiet. Recovery must leave the original build intact.
+    #
+    run_cli --apply --files-from - push ./dist test-host "$staging" < manifest > repeated
+    [ ! -s repeated ] || fail 'An unchanged build was copied again.'
+    printf '%s\n' app.css | run_cli --apply --files-from - pull recovered test-host "$staging" > out
+    grep -Fxq '>f+++++++++ app.css' out
+    cmp dist/app.css recovered/app.css
+    [ ! -e recovered/app.js ] || fail 'Restore included an unrequested file.'
+}
+
 test_script_input()
 {
     # A scheduler can feed several jobs to a loop on stdin without losing the next job.
@@ -314,6 +350,7 @@ test_invalid_arguments
 test_path_guards
 test_default_preview
 test_file_lists
+test_asset_deployment
 test_script_input
 test_push
 test_pull
